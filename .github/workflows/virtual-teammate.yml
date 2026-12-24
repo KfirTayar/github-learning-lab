@@ -1,0 +1,122 @@
+# חבר צוות וירטואלי: פותח ענף ו-Pull Request, כדי שמנהל הריפו יתרגל סקירה ואישור.
+# מיועד לריפו התרגול בלבד.
+# לפני ההרצה הראשונה: Settings > Actions > General > Workflow permissions
+# ולסמן Allow GitHub Actions to create and approve pull requests
+name: virtual-teammate
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "What should the teammate do?"
+        type: choice
+        options:
+          - good-change
+          - buggy-change
+          - fix-bug
+          - readme-change
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  teammate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Play the scenario
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          stop() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          # פותח ענף חדש מ-main, ועוצר אם הענף עוד קיים מהרצה קודמת
+          start_branch() {
+            if git ls-remote --exit-code --heads origin "$1" > /dev/null; then
+              stop "הענף $1 כבר קיים. ממזגים או סוגרים את ה-PR שלו, מוחקים את הענף ומריצים שוב"
+            fi
+            git switch -c "$1"
+          }
+
+          # $1 = ענף, $2 = כותרת, $3 = הסבר
+          open_pr() {
+            git commit -am "$2"
+            git push -u origin "$1"
+            gh pr create --base main --head "$1" --title "$2" --body "$3"
+          }
+
+          [ -f forecast.py ] || stop "אין forecast.py ב-main. קודם ממזגים את dev ל-main (סעיף 4.1 במדריך)"
+
+          case "$SCENARIO" in
+            good-change)
+              grep -q "def households" forecast.py && stop "הפונקציה households כבר נמצאת ב-main"
+              start_branch feature/households
+              cat >> forecast.py <<'PY'
+
+
+          def households(population, persons_per_household):
+              if persons_per_household <= 0:
+                  raise ValueError("Persons per household must be positive")
+              return population / persons_per_household
+          PY
+              cat > tests/test_households.py <<'PY'
+          import unittest
+
+          from forecast import households
+
+
+          class HouseholdsTests(unittest.TestCase):
+              def test_households(self):
+                  self.assertEqual(households(3500, 3.5), 1000)
+
+              def test_invalid_size(self):
+                  with self.assertRaises(ValueError):
+                      households(3500, 0)
+          PY
+              git add tests/test_households.py
+              open_pr feature/households \
+                "הוספת חישוב משקי בית" \
+                "מוסיף פונקציה שמחלקת אוכלוסייה בגודל משק בית ממוצע, ושתי בדיקות. החישוב הקיים לא השתנה. לדוגמה: 3,500 נפשות ו-3.5 נפשות למשק בית הם 1,000 משקי בית."
+              ;;
+
+            buggy-change)
+              start_branch fix/simplify-forecast
+              sed -i 's/return base + planned \* realization/return (base + planned) * realization/' forecast.py
+              grep -q "base: current population" forecast.py || sed -i '/^def forecast_population/a\    # base: current population, planned: added by the plan' forecast.py
+              git diff --quiet && stop "השורה של החישוב ב-forecast.py השתנתה, ולכן אין מה לשנות"
+              open_pr fix/simplify-forecast \
+                "פישוט החישוב של אוכלוסיית היעד" \
+                "סידרתי את הנוסחה כדי שיהיה קל לקרוא אותה, והוספתי הערה. לא אמור להשפיע על התוצאות."
+              ;;
+
+            fix-bug)
+              git switch fix/simplify-forecast || stop "אין ענף fix/simplify-forecast. קודם מריצים buggy-change"
+              sed -i 's/return (base + planned) \* realization/return base + planned * realization/' forecast.py
+              git diff --quiet && stop "הבאג כבר תוקן"
+              git commit -am "החזרת הנוסחה המקורית לפי הערת הסקירה"
+              git push
+              gh pr comment fix/simplify-forecast --body "תודה, תוקן. מקדם המימוש שוב חל רק על התוספת."
+              ;;
+
+            readme-change)
+              start_branch docs/readme-description
+              sed -i '2s/.*/A practice repository for learning Git, pull requests and GitHub Actions/' README.md
+              git diff --quiet && stop "השורה השנייה ב-README כבר מעודכנת"
+              open_pr docs/readme-description \
+                "עדכון התיאור ב-README" \
+                "ניסוח ברור יותר של השורה שמתארת את הריפו."
+              ;;
+          esac
